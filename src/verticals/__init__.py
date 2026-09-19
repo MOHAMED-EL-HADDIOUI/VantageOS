@@ -6,9 +6,9 @@ Provides vertical-specific configurations, tools, and workflows for different pr
 
 __version__ = "0.1.0"
 
-from .field_technician import FieldTechnicianConfig
 from .clinician import ClinicianConfig
 from .creative import CreativeConfig
+from .field_technician import FieldTechnicianConfig
 from .sales import SalesConfig
 
-__all__ = ['FieldTechnicianConfig', 'ClinicianConfig', 'CreativeConfig', 'SalesConfig']
+__all__ = ["FieldTechnicianConfig", "ClinicianConfig", "CreativeConfig", "SalesConfig"]
