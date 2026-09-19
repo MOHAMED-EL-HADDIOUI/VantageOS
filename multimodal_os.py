@@ -30,10 +30,16 @@ Example usage:
 __version__ = "0.1.0"
 __author__ = "Multimodal OS Team"
 
-from .src.core.orchestrator import MultimodalOrchestrator, MultimodalInput, ContextState
-from .src.processors import VoiceProcessor, VisionProcessor, GestureProcessor
-from .src.context import ContextManager, MemoryStore
-from .src.actions import ActionExecutor, ToolRouter
+from typing import Dict, Any, Optional
+
+from src.core.orchestrator import MultimodalOrchestrator, MultimodalInput, ContextState
+from src.processors.voice_processor import VoiceProcessor
+from src.processors.vision_processor import VisionProcessor
+from src.processors.gesture_processor import GestureProcessor
+from src.context.context_manager import ContextManager
+from src.context.memory_store import MemoryStore
+from src.actions.action_executor import ActionExecutor
+from src.actions.tool_router import ToolRouter
 
 
 class MultimodalOS:
@@ -98,7 +104,7 @@ class MultimodalOS:
     
     def _register_default_actions(self):
         """Register default action handlers"""
-        from .src.actions.action_executor import (
+        from src.actions.action_executor import (
             show_information, navigate_to, query_data, send_notification
         )
         
@@ -128,7 +134,9 @@ class MultimodalOS:
     
     async def _initialize_processors(self):
         """Initialize input processors"""
-        from .src.processors import VoiceProcessor, VisionProcessor, GestureProcessor
+        from src.processors.voice_processor import VoiceProcessor
+        from src.processors.vision_processor import VisionProcessor
+        from src.processors.gesture_processor import GestureProcessor
         
         # Voice processor
         voice_config = self.config.get('voice', {})
@@ -168,8 +176,19 @@ class MultimodalOS:
             content=audio_or_text
         )
         
-        context = self.context_manager.get_session(session_id) if session_id else None
-        return await self.orchestrator.process_input(input_data, context)
+        # Store session context in orchestrator if session_id provided
+        if session_id:
+            session_context = self.context_manager.get_session(session_id)
+            if session_context:
+                self.orchestrator.context_state = type('ContextState', (), {
+                    'session_id': session_context.session_id,
+                    'conversation_history': session_context.conversation_history,
+                    'environment_context': {'user_id': session_context.user_id, 'vertical': session_context.vertical},
+                    'current_task': session_context.current_task,
+                    'user_intent': session_context.user_intent
+                })()
+        
+        return await self.orchestrator.process_input(input_data)
     
     async def process_vision(self, image_data: Any,
                             session_id: Optional[str] = None) -> Any:
@@ -182,8 +201,18 @@ class MultimodalOS:
             content=image_data
         )
         
-        context = self.context_manager.get_session(session_id) if session_id else None
-        return await self.orchestrator.process_input(input_data, context)
+        if session_id:
+            session_context = self.context_manager.get_session(session_id)
+            if session_context:
+                self.orchestrator.context_state = type('ContextState', (), {
+                    'session_id': session_context.session_id,
+                    'conversation_history': session_context.conversation_history,
+                    'environment_context': {'user_id': session_context.user_id, 'vertical': session_context.vertical},
+                    'current_task': session_context.current_task,
+                    'user_intent': session_context.user_intent
+                })()
+        
+        return await self.orchestrator.process_input(input_data)
     
     async def process_gesture(self, gesture_data: Any,
                              session_id: Optional[str] = None) -> Any:
@@ -196,8 +225,18 @@ class MultimodalOS:
             content=gesture_data
         )
         
-        context = self.context_manager.get_session(session_id) if session_id else None
-        return await self.orchestrator.process_input(input_data, context)
+        if session_id:
+            session_context = self.context_manager.get_session(session_id)
+            if session_context:
+                self.orchestrator.context_state = type('ContextState', (), {
+                    'session_id': session_context.session_id,
+                    'conversation_history': session_context.conversation_history,
+                    'environment_context': {'user_id': session_context.user_id, 'vertical': session_context.vertical},
+                    'current_task': session_context.current_task,
+                    'user_intent': session_context.user_intent
+                })()
+        
+        return await self.orchestrator.process_input(input_data)
     
     async def execute_action(self, action_type: str, payload: Dict[str, Any],
                             session_id: Optional[str] = None) -> Any:
