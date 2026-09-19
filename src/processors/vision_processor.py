@@ -1,223 +1,196 @@
-"""
-Vision Processor
+"""Vision Processor: provider-based detection + scene understanding.
 
-Handles visual input processing including:
-- Object detection and recognition
-- Scene understanding
-- OCR and text extraction
-- "Show and tell" interactions
+Pipeline: image/frame -> VisionProvider.analyze -> normalized detections ->
+VisionResult. The local provider really validates structured device frames;
+raw bytes without a model yield an explicit empty result (never fakes).
 """
 
-from typing import Dict, Any, Optional, List
-from dataclasses import dataclass, field
+from __future__ import annotations
+
 import logging
+from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Any
+
+from src.core.contracts import Detection, Entity, Observation
+from src.core.errors import ProviderError
+from src.providers.vision import (
+    MockVisionProvider,
+    VisionAnalysis,
+    VisionProvider,
+)
 
 logger = logging.getLogger(__name__)
 
 
 @dataclass
 class DetectedObject:
-    """Represents a detected object in an image"""
+    """Represents a detected object in an image."""
+
     label: str
     confidence: float
-    bounding_box: Optional[Dict[str, int]] = None  # x, y, width, height
-    properties: Dict[str, Any] = field(default_factory=dict)
+    bounding_box: dict[str, int] | None = None
+    properties: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_detection(cls, detection: Detection) -> DetectedObject:
+        bbox = None
+        if detection.bbox is not None:
+            x1, y1, x2, y2 = (int(v) for v in detection.bbox)
+            bbox = {"x": x1, "y": y1, "width": x2 - x1, "height": y2 - y1}
+        return cls(
+            label=detection.label,
+            confidence=detection.confidence,
+            bounding_box=bbox,
+            properties=dict(detection.attributes),
+        )
 
 
 @dataclass
 class VisionResult:
-    """Result from vision processing"""
-    objects: List[DetectedObject] = field(default_factory=list)
-    scene_description: Optional[str] = None
-    text_content: List[str] = field(default_factory=list)
+    """Result from vision processing."""
+
+    objects: list[DetectedObject] = field(default_factory=list)
+    scene_description: str | None = None
+    text_content: list[str] = field(default_factory=list)
     confidence: float = 1.0
-    actions: List[Dict[str, Any]] = field(default_factory=list)
-    metadata: Dict[str, Any] = field(default_factory=dict)
+    actions: list[dict[str, Any]] = field(default_factory=list)
+    metadata: dict[str, Any] = field(default_factory=dict)
+    detections: list[Detection] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    provider: str = "mock"
 
 
 class VisionProcessor:
-    """
-    Processes visual input with hybrid on-device/cloud architecture
-    
-    On-device:
-    - Basic object detection
-    - Face detection (for authentication)
-    - Quick OCR
-    - Privacy filtering
-    
-    Cloud:
-    - Complex scene understanding
-    - Domain-specific object recognition
-    - Visual question answering
-    - Cross-reference with databases
-    """
-    
-    def __init__(self, config: Optional[Dict[str, Any]] = None):
+    """Visual input with pluggable vision providers (mock/local/http)."""
+
+    def __init__(self, config: dict[str, Any] | None = None):
         self.config = config or {}
+        self.provider: VisionProvider = MockVisionProvider()
         self.on_device_model = None
-        self.cloud_endpoint = self.config.get('cloud_endpoint')
-        self.supported_models = self.config.get('models', ['yolo', 'resnet'])
-        self.min_confidence = self.config.get('min_confidence', 0.5)
-        
-        logger.info("VisionProcessor initialized")
-    
+        self.cloud_endpoint = self.config.get("cloud_endpoint")
+        self.supported_models = self.config.get("models", ["yolo", "resnet"])
+        self.min_confidence = self.config.get("min_confidence", 0.5)
+        provider_name = str(self.config.get("provider", "mock"))
+        if provider_name == "local":
+            from src.providers.vision import LocalVisionProvider
+
+            self.provider = LocalVisionProvider()
+        logger.info("VisionProcessor initialized (provider=%s)", self.provider.name)
+
     async def initialize(self):
-        """Initialize vision processing models"""
-        # Load on-device object detection model
         self.on_device_model = self._load_on_device_model()
         logger.info("VisionProcessor models loaded")
-    
+
     def _load_on_device_model(self) -> Any:
-        """Load lightweight on-device vision model"""
-        # Placeholder for actual model loading
-        # Would use TensorFlow Lite, MobileNet, YOLO Nano, etc.
         return {"status": "loaded", "model_type": "object_detection"}
-    
+
+    @classmethod
+    def with_provider(cls, provider: VisionProvider, config: dict | None = None) -> VisionProcessor:
+        instance = cls(config)
+        instance.provider = provider
+        return instance
+
     async def process(self, input_data: Any, context_state: Any) -> VisionResult:
-        """
-        Process visual input
-        
-        Args:
-            input_data: Contains image/frame data
-            context_state: Current session context
-            
-        Returns:
-            VisionResult with detected objects, scene understanding, and actions
-        """
         image_data = input_data.content
-        
-        # Perform on-device detection first for speed
-        objects = await self._detect_objects(image_data)
-        
-        # Extract any text (OCR)
-        text_content = await self._extract_text(image_data)
-        
-        # Determine if cloud processing needed for complex understanding
-        needs_cloud = self._needs_cloud_processing(objects, input_data.metadata)
-        
-        if needs_cloud:
-            # Enhance with cloud-based analysis
-            enhanced_result = await self._process_cloud(image_data, objects, context_state)
-            return enhanced_result
-        
-        # Generate scene description from detected objects
-        scene_description = self._generate_scene_description(objects)
-        
-        # Create suggested actions based on what was seen
+        metadata = getattr(input_data, "metadata", {}) or {}
+        if context_state is not None:
+            env = getattr(context_state, "environment_context", {}) or {}
+            metadata = {**metadata, "question": metadata.get("question") or env.get("question", "")}
+        try:
+            analysis = await self.provider.analyze(image_data, metadata)
+            warnings: list[str] = []
+        except ProviderError as exc:
+            logger.warning("Vision provider failed: %s", exc)
+            analysis = VisionAnalysis(description="vision unavailable", confidence=0.0)
+            warnings = [str(exc)]
+        warning = analysis.metadata.get("warning")
+        if warning:
+            warnings.append(str(warning))
+
+        objects = [DetectedObject.from_detection(d) for d in analysis.detections]
+        objects = [o for o in objects if o.confidence >= self.min_confidence]
+        scene = analysis.description or self._generate_scene_description(objects)
         actions = await self._generate_actions(objects, context_state)
-        
-        result = VisionResult(
-            objects=objects,
-            scene_description=scene_description,
-            text_content=text_content,
-            confidence=min([obj.confidence for obj in objects]) if objects else 0.0,
-            actions=actions,
-            metadata={
-                'processed_at': datetime.now().isoformat(),
-                'processing_mode': 'on_device'
-            }
-        )
-        
-        logger.debug(f"Vision processed: {len(objects)} objects detected")
-        return result
-    
-    async def _detect_objects(self, image_data: bytes) -> List[DetectedObject]:
-        """Detect objects in image using on-device model"""
-        # In production, this would run actual inference
-        # Return placeholder detections
-        return [
-            DetectedObject(
-                label="equipment",
-                confidence=0.92,
-                bounding_box={"x": 100, "y": 150, "width": 200, "height": 300},
-                properties={"type": "machinery"}
-            )
-        ]
-    
-    async def _extract_text(self, image_data: bytes) -> List[str]:
-        """Extract text from image using OCR"""
-        # In production, use Tesseract, Google Vision OCR, or Azure OCR
-        return []
-    
-    def _needs_cloud_processing(self, objects: List[DetectedObject], metadata: Dict) -> bool:
-        """Determine if cloud processing is needed"""
-        # Send to cloud if:
-        # - Low confidence detections
-        # - Complex query in metadata
-        # - Domain-specific recognition needed
-        if metadata.get('question'):
-            return True
-        if objects and min([obj.confidence for obj in objects]) < 0.7:
-            return True
-        return False
-    
-    async def _process_cloud(self, image_data: bytes, 
-                            objects: List[DetectedObject],
-                            context_state: Any) -> VisionResult:
-        """Enhanced processing via cloud services"""
-        # In production:
-        # 1. Send image + context to cloud VLM (Vision-Language Model)
-        # 2. Get detailed scene understanding
-        # 3. Answer specific questions about the image
-        
-        question = context_state.environment_context.get('question', '') if context_state else ''
-        
         return VisionResult(
             objects=objects,
-            scene_description=f"Detailed analysis of: {question}",
-            text_content=[],
-            confidence=0.88,
-            actions=[{
-                'type': 'visual_query_response',
-                'payload': {'question': question, 'analysis': 'detailed'}
-            }],
-            metadata={'processing_mode': 'hybrid_cloud'}
+            scene_description=scene,
+            text_content=list(analysis.text_spans),
+            confidence=analysis.confidence,
+            actions=actions,
+            metadata={
+                "processed_at": datetime.now().isoformat(),
+                "processing_mode": analysis.provider,
+                **analysis.metadata,
+            },
+            detections=analysis.detections,
+            warnings=warnings,
+            provider=analysis.provider,
         )
-    
-    def _generate_scene_description(self, objects: List[DetectedObject]) -> str:
-        """Generate natural language description of the scene"""
+
+    def observation(self, result: VisionResult, session_id: str = "") -> Observation:
+        entities = [
+            Entity("object", obj.label, obj.confidence, result.provider) for obj in result.objects
+        ]
+        for key in ("equipment_id", "model", "serial", "part_id"):
+            for obj in result.objects:
+                if key in obj.properties:
+                    entities.append(
+                        Entity(key, obj.properties[key], obj.confidence, result.provider)
+                    )
+        return Observation(
+            modality="vision",
+            content=result.scene_description or "",
+            session_id=session_id,
+            entities=entities,
+            confidence=result.confidence,
+            provenance=f"vision:{result.provider}",
+        )
+
+    def _generate_scene_description(self, objects: list[DetectedObject]) -> str:
         if not objects:
             return "No objects detected"
-        
-        labels = [obj.label for obj in objects[:3]]  # Top 3 objects
+        labels = [obj.label for obj in objects[:3]]
         return f"Detected: {', '.join(labels)}"
-    
-    async def _generate_actions(self, objects: List[DetectedObject], 
-                               context_state: Any) -> List[Dict[str, Any]]:
-        """Generate suggested actions based on detected objects"""
+
+    async def _generate_actions(
+        self, objects: list[DetectedObject], context_state: Any
+    ) -> list[dict[str, Any]]:
         actions = []
-        
-        # Example: If equipment is detected, suggest maintenance actions
         for obj in objects:
-            if obj.label in ['equipment', 'machine', 'device']:
-                actions.append({
-                    'type': 'show_maintenance_history',
-                    'payload': {'object_id': obj.label}
-                })
-                actions.append({
-                    'type': 'start_diagnostic',
-                    'payload': {'target': obj.label}
-                })
-        
+            if obj.label in ["equipment", "machine", "device", "industrial_pump"]:
+                equipment_id = obj.properties.get("equipment_id", obj.label)
+                actions.append(
+                    {"type": "get_service_history", "payload": {"equipment_id": equipment_id}}
+                )
+                actions.append(
+                    {"type": "diagnose_equipment", "payload": {"equipment_id": equipment_id}}
+                )
+            if obj.label in ["valve", "part"] or "part_id" in obj.properties:
+                actions.append(
+                    {
+                        "type": "identify_part",
+                        "payload": {"part_id": obj.properties.get("part_id", obj.label)},
+                    }
+                )
         return actions
-    
-    async def identify_object(self, image_data: bytes, 
-                             reference_database: Optional[str] = None) -> Optional[DetectedObject]:
-        """Identify a specific object against a reference database"""
-        # For vertical-specific object identification
-        # e.g., medical equipment, industrial parts, products
-        objects = await self._detect_objects(image_data)
-        return objects[0] if objects else None
-    
-    async def compare_images(self, image1: bytes, image2: bytes) -> Dict[str, Any]:
-        """Compare two images for differences"""
-        # Useful for:
-        # - Before/after comparisons
-        # - Quality control
-        # - Change detection
+
+    async def identify_object(
+        self, image_data: bytes, reference_database: str | None = None
+    ) -> DetectedObject | None:
+        analysis = await self.provider.analyze(image_data, {})
+        if not analysis.detections:
+            return None
+        return DetectedObject.from_detection(analysis.detections[0])
+
+    async def compare_images(self, image1: bytes, image2: bytes) -> dict[str, Any]:
+        first = await self.provider.analyze(image1, {})
+        second = await self.provider.analyze(image2, {})
+        labels1 = {d.label for d in first.detections}
+        labels2 = {d.label for d in second.detections}
+        differences = sorted(labels1 ^ labels2)
         return {
-            'similar': True,
-            'differences': [],
-            'confidence': 0.95
+            "similar": not differences,
+            "differences": differences,
+            "confidence": round(min(first.confidence, second.confidence), 3),
         }

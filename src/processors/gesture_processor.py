@@ -1,203 +1,182 @@
-"""
-Gesture Processor
+"""Gesture Processor: provider-based recognition + context-aware intents."""
 
-Handles gesture input processing including:
-- Hand gesture recognition
-- Body pose estimation
-- Touch and swipe gestures
-- Custom gesture definitions
-"""
+from __future__ import annotations
 
-from typing import Dict, Any, Optional, List
-from dataclasses import dataclass, field
 import logging
+from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Any
+
+from src.core.contracts import Entity, Observation
+from src.core.errors import ProviderError
+from src.providers.gesture import (
+    SUPPORTED_GESTURES,
+    GestureProvider,
+    MockGestureProvider,
+)
 
 logger = logging.getLogger(__name__)
+
+_GESTURE_INTENTS = {
+    "point": "select_object",
+    "select": "select_object",
+    "swipe": "navigate",
+    "pinch": "zoom",
+    "wave": "greet",
+    "thumbs_up": "confirm",
+    "confirm": "confirm_action",
+    "stop": "cancel",
+    "cancel": "cancel_action",
+    "thumbs_down": "flag_issue",
+}
 
 
 @dataclass
 class GestureResult:
-    """Result from gesture processing"""
+    """Result from gesture processing."""
+
     gesture_type: str
     confidence: float
-    parameters: Dict[str, Any] = field(default_factory=dict)
-    intent: Optional[str] = None
-    actions: List[Dict[str, Any]] = field(default_factory=list)
-    metadata: Dict[str, Any] = field(default_factory=dict)
+    parameters: dict[str, Any] = field(default_factory=dict)
+    intent: str | None = None
+    actions: list[dict[str, Any]] = field(default_factory=list)
+    metadata: dict[str, Any] = field(default_factory=dict)
+    warnings: list[str] = field(default_factory=list)
+    provider: str = "mock"
 
 
 class GestureProcessor:
-    """
-    Processes gesture input with hybrid on-device/cloud architecture
-    
-    On-device:
-    - Basic hand tracking
-    - Common gesture recognition
-    - Touch/swipe detection
-    - Low-latency response gestures
-    
-    Cloud:
-    - Complex gesture sequences
-    - Custom gesture training
-    - Multi-person gesture understanding
-    """
-    
-    def __init__(self, config: Optional[Dict[str, Any]] = None):
+    """Gesture input with pluggable providers (mock/local)."""
+
+    def __init__(self, config: dict[str, Any] | None = None):
         self.config = config or {}
+        self.provider: GestureProvider = MockGestureProvider()
         self.on_device_model = None
-        self.cloud_endpoint = self.config.get('cloud_endpoint')
-        self.supported_gestures = self.config.get('gestures', [
-            'point', 'swipe', 'pinch', 'wave', 'thumbs_up', 'stop'
-        ])
-        self.min_confidence = self.config.get('min_confidence', 0.6)
-        
-        logger.info("GestureProcessor initialized")
-    
+        self.cloud_endpoint = self.config.get("cloud_endpoint")
+        self.supported_gestures = self.config.get("gestures", list(SUPPORTED_GESTURES))
+        self.min_confidence = self.config.get("min_confidence", 0.6)
+        if str(self.config.get("provider", "mock")) == "local":
+            from src.providers.gesture import LocalGestureProvider
+
+            self.provider = LocalGestureProvider(tuple(self.supported_gestures))
+        logger.info("GestureProcessor initialized (provider=%s)", self.provider.name)
+
     async def initialize(self):
-        """Initialize gesture processing models"""
-        # Load on-device hand tracking model
         self.on_device_model = self._load_on_device_model()
         logger.info("GestureProcessor models loaded")
-    
+
     def _load_on_device_model(self) -> Any:
-        """Load lightweight on-device gesture model"""
-        # Placeholder for actual model loading
-        # Would use MediaPipe Hands, TensorFlow Lite, etc.
         return {"status": "loaded", "model_type": "hand_tracking"}
-    
+
+    @classmethod
+    def with_provider(
+        cls, provider: GestureProvider, config: dict | None = None
+    ) -> GestureProcessor:
+        instance = cls(config)
+        instance.provider = provider
+        return instance
+
     async def process(self, input_data: Any, context_state: Any) -> GestureResult:
-        """
-        Process gesture input
-        
-        Args:
-            input_data: Contains gesture/frame data
-            context_state: Current session context
-            
-        Returns:
-            GestureResult with recognized gesture and actions
-        """
         gesture_data = input_data.content
-        
-        # Recognize the gesture
-        gesture_type, confidence, params = await self._recognize_gesture(gesture_data)
-        
-        if confidence < self.min_confidence:
-            logger.warning(f"Low confidence gesture: {gesture_type} ({confidence})")
-        
-        # Map gesture to intent based on context
-        intent = self._map_to_intent(gesture_type, context_state)
-        
-        # Generate actions based on gesture and context
-        actions = await self._generate_actions(gesture_type, params, context_state)
-        
-        result = GestureResult(
-            gesture_type=gesture_type,
-            confidence=confidence,
+        try:
+            reading = await self.provider.recognize(gesture_data)
+            warnings: list[str] = []
+        except ProviderError as exc:
+            logger.warning("Gesture provider failed: %s", exc)
+            return GestureResult(
+                gesture_type="unknown",
+                confidence=0.0,
+                warnings=[str(exc)],
+                provider="unavailable",
+            )
+        if reading.confidence < self.min_confidence:
+            logger.warning("Low confidence gesture: %s (%s)", reading.gesture, reading.confidence)
+            warnings = [f"low confidence: {reading.confidence:.2f}"]
+        else:
+            warnings = []
+        intent = self._map_to_intent(reading.gesture, context_state)
+        params = dict(reading.coordinates)
+        if reading.target:
+            params["target"] = reading.target
+        actions = await self._generate_actions(reading.gesture, params, context_state)
+        return GestureResult(
+            gesture_type=reading.gesture,
+            confidence=reading.confidence,
             parameters=params,
             intent=intent,
             actions=actions,
             metadata={
-                'processed_at': datetime.now().isoformat(),
-                'processing_mode': 'on_device'
-            }
+                "processed_at": datetime.now().isoformat(),
+                "processing_mode": reading.provider,
+                **reading.metadata,
+            },
+            warnings=warnings,
+            provider=reading.provider,
         )
-        
-        logger.debug(f"Gesture processed: {gesture_type} -> {intent}")
-        return result
-    
-    async def _recognize_gesture(self, gesture_data: Any) -> tuple:
-        """Recognize gesture from input data"""
-        # In production, this would run actual gesture recognition
-        # Using MediaPipe, OpenPose, or similar
-        
-        # Placeholder recognition
-        return "point", 0.92, {
-            "direction": "forward",
-            "hand": "right",
-            "coordinates": {"x": 320, "y": 240}
-        }
-    
-    def _map_to_intent(self, gesture_type: str, context_state: Any) -> Optional[str]:
-        """Map gesture to intent based on context"""
-        # Context-aware gesture interpretation
-        # Same gesture can mean different things in different contexts
-        
-        gesture_intent_map = {
-            'point': 'select_object',
-            'swipe': 'navigate',
-            'pinch': 'zoom',
-            'wave': 'greet',
-            'thumbs_up': 'confirm',
-            'stop': 'cancel'
-        }
-        
-        base_intent = gesture_intent_map.get(gesture_type)
-        
-        # Adjust based on context
-        if context_state and context_state.current_task:
-            if context_state.current_task == 'viewing_details':
-                if gesture_type == 'swipe':
-                    return 'next_item'
-            elif context_state.current_task == 'confirmation_dialog':
-                if gesture_type == 'thumbs_up':
-                    return 'confirm_action'
-        
+
+    def observation(self, result: GestureResult, session_id: str = "") -> Observation:
+        content: dict[str, Any] = {"gesture": result.gesture_type, **result.parameters}
+        entities = [Entity("gesture", result.gesture_type, result.confidence, result.provider)]
+        if result.parameters.get("target"):
+            entities.append(
+                Entity("target", result.parameters["target"], result.confidence, result.provider)
+            )
+        return Observation(
+            modality="gesture",
+            content=content,
+            session_id=session_id,
+            entities=entities,
+            confidence=result.confidence,
+            provenance=f"gesture:{result.provider}",
+        )
+
+    def _map_to_intent(self, gesture_type: str, context_state: Any) -> str | None:
+        base_intent = _GESTURE_INTENTS.get(gesture_type)
+        current_task = getattr(context_state, "current_task", None) if context_state else None
+        if current_task == "viewing_details" and gesture_type == "swipe":
+            return "next_item"
+        if current_task == "confirmation_dialog" and gesture_type == "thumbs_up":
+            return "confirm_action"
         return base_intent
-    
-    async def _generate_actions(self, gesture_type: str, 
-                               params: Dict, 
-                               context_state: Any) -> List[Dict[str, Any]]:
-        """Generate actions based on recognized gesture"""
+
+    async def _generate_actions(
+        self, gesture_type: str, params: dict, context_state: Any
+    ) -> list[dict[str, Any]]:
         actions = []
-        
-        if gesture_type == 'point':
-            actions.append({
-                'type': 'select',
-                'payload': {
-                    'target': 'object_at_coordinates',
-                    'coordinates': params.get('coordinates')
+        if gesture_type in ("point", "select"):
+            actions.append(
+                {
+                    "type": "select",
+                    "payload": {
+                        "target": params.get("target", "object_at_coordinates"),
+                        "coordinates": {k: params[k] for k in ("x", "y") if k in params},
+                    },
                 }
-            })
-        
-        elif gesture_type == 'swipe':
-            direction = params.get('direction', 'right')
-            actions.append({
-                'type': 'navigate',
-                'payload': {'direction': direction}
-            })
-        
-        elif gesture_type == 'thumbs_up':
-            actions.append({
-                'type': 'confirm',
-                'payload': {'source': 'gesture'}
-            })
-        
-        elif gesture_type == 'stop':
-            actions.append({
-                'type': 'cancel',
-                'payload': {'source': 'gesture'}
-            })
-        
+            )
+        elif gesture_type == "swipe":
+            actions.append(
+                {"type": "navigate", "payload": {"direction": params.get("direction", "right")}}
+            )
+        elif gesture_type in ("thumbs_up", "confirm"):
+            actions.append({"type": "confirm", "payload": {"source": "gesture"}})
+        elif gesture_type in ("stop", "cancel"):
+            actions.append({"type": "cancel", "payload": {"source": "gesture"}})
         return actions
-    
-    async def track_hands(self, frame_data: bytes) -> List[Dict[str, Any]]:
-        """Track hand positions and landmarks"""
-        # Return hand skeleton data
-        return [{
-            'hand_id': 1,
-            'landmarks': [],  # 21 hand landmarks
-            'gesture': 'open',
-            'confidence': 0.95
-        }]
-    
-    def register_custom_gesture(self, name: str, pattern: Dict[str, Any]):
-        """Register a custom gesture for specific vertical needs"""
-        self.supported_gestures.append(name)
-        logger.info(f"Registered custom gesture: {name}")
-    
-    async def calibrate_for_user(self, user_id: str, sample_gestures: List[Any]):
-        """Calibrate gesture recognition for specific user"""
-        # Learn user's specific gesture patterns
-        # Improves accuracy over time
-        logger.info(f"Calibrating gestures for user: {user_id}")
+
+    async def track_hands(self, frame_data: bytes) -> list[dict[str, Any]]:
+        return [{"hand_id": 1, "landmarks": [], "gesture": "open", "confidence": 0.95}]
+
+    def register_custom_gesture(self, name: str, pattern: dict[str, Any]):
+        if name not in self.supported_gestures:
+            self.supported_gestures.append(name)
+        if isinstance(self.provider, object) and hasattr(self.provider, "supported"):
+            try:
+                supported = tuple(self.provider.supported)  # type: ignore[attr-defined]
+                if name not in supported:
+                    self.provider.supported = supported + (name,)  # type: ignore[attr-defined]
+            except AttributeError:
+                pass
+        logger.info("Registered custom gesture: %s", name)
+
+    async def calibrate_for_user(self, user_id: str, sample_gestures: list[Any]):
+        logger.info("Calibrating gestures for user: %s", user_id)

@@ -7,8 +7,8 @@ Each processor converts raw input into structured data for the orchestrator.
 
 __version__ = "0.1.0"
 
-from .voice_processor import VoiceProcessor
-from .vision_processor import VisionProcessor
 from .gesture_processor import GestureProcessor
+from .vision_processor import VisionProcessor
+from .voice_processor import VoiceProcessor
 
-__all__ = ['VoiceProcessor', 'VisionProcessor', 'GestureProcessor']
+__all__ = ["VoiceProcessor", "VisionProcessor", "GestureProcessor"]

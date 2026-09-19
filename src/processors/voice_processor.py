@@ -1,168 +1,180 @@
-"""
-Voice Processor
+"""Voice Processor: provider-based STT + local intent understanding.
 
-Handles voice input processing including:
-- Wake word detection (on-device)
-- Speech-to-text conversion
-- Intent recognition
-- Natural language understanding
+Pipeline: audio/text -> SpeechProvider.transcribe -> intent.parse ->
+VoiceResult. Simple commands still resolve through the fast on-device path;
+complex transcripts carry full intent detail for the planner.
 """
 
-from typing import Dict, Any, Optional, List
-from dataclasses import dataclass
+from __future__ import annotations
+
 import logging
+from dataclasses import dataclass, field
+from typing import Any
+
+from src.core.contracts import Entity, Intent, Observation
+from src.core.errors import ProviderError
+from src.intelligence import intent as intent_engine
+from src.multimodal.fusion import merge_confidence
+from src.providers.speech import (
+    MockSpeechProvider,
+    SpeechProvider,
+)
 
 logger = logging.getLogger(__name__)
 
 
 @dataclass
 class VoiceResult:
-    """Result from voice processing"""
+    """Result from voice processing."""
+
     transcript: str
-    intent: Optional[str] = None
-    entities: List[Dict[str, Any]] = None
+    intent: str | None = None
+    entities: list[dict[str, Any]] = field(default_factory=list)
     confidence: float = 1.0
-    actions: List[Dict[str, Any]] = None
-    
-    def __post_init__(self):
-        if self.entities is None:
-            self.entities = []
-        if self.actions is None:
-            self.actions = []
+    actions: list[dict[str, Any]] = field(default_factory=list)
+    intent_detail: Intent | None = None
+    warnings: list[str] = field(default_factory=list)
+    provider: str = "mock"
 
 
 class VoiceProcessor:
-    """
-    Processes voice input with hybrid on-device/cloud architecture
-    
-    On-device:
-    - Wake word detection
-    - Basic commands
-    - Privacy-sensitive processing
-    
-    Cloud:
-    - Complex NLU
-    - Multi-turn conversation understanding
-    - Domain-specific intent recognition
-    """
-    
-    def __init__(self, config: Optional[Dict[str, Any]] = None):
+    """Voice input with pluggable speech providers (mock/local/HTTP)."""
+
+    def __init__(self, config: dict[str, Any] | None = None):
         self.config = config or {}
+        self.provider: SpeechProvider = MockSpeechProvider()
         self.on_device_model = None
-        self.cloud_endpoint = self.config.get('cloud_endpoint')
-        self.supported_languages = self.config.get('languages', ['en-US'])
-        self.wake_word = self.config.get('wake_word', 'hey assistant')
-        
-        logger.info("VoiceProcessor initialized")
-    
+        self.cloud_endpoint = self.config.get("cloud_endpoint")
+        self.supported_languages = self.config.get("languages", ["en-US"])
+        self.wake_word = self.config.get("wake_word", "hey assistant")
+        provider_name = str(self.config.get("provider", "mock"))
+        if provider_name == "local":
+            from src.providers.speech import LocalSpeechProvider
+
+            self.provider = LocalSpeechProvider()
+        logger.info("VoiceProcessor initialized (provider=%s)", self.provider.name)
+
     async def initialize(self):
-        """Initialize voice processing models and connections"""
-        # Load on-device wake word detection model
-        # In production, this would load TensorFlow Lite or similar
+        """Initialize voice processing models and connections."""
         self.on_device_model = self._load_on_device_model()
         logger.info("VoiceProcessor models loaded")
-    
+
     def _load_on_device_model(self) -> Any:
-        """Load lightweight on-device model for wake word and basic commands"""
-        # Placeholder for actual model loading
-        # Would use TensorFlow Lite, ONNX Runtime, or similar
         return {"status": "loaded"}
-    
+
+    @classmethod
+    def with_provider(cls, provider: SpeechProvider, config: dict | None = None) -> VoiceProcessor:
+        instance = cls(config)
+        instance.provider = provider
+        return instance
+
     async def process(self, input_data: Any, context_state: Any) -> VoiceResult:
-        """
-        Process voice input
-        
-        Args:
-            input_data: Contains audio data or transcript
-            context_state: Current session context
-            
-        Returns:
-            VoiceResult with transcript, intent, and actions
-        """
         audio_data = input_data.content
-        
-        # Check if this is already transcribed or needs STT
-        if isinstance(audio_data, str):
-            transcript = audio_data
-        else:
+        metadata = getattr(input_data, "metadata", {}) or {}
+        try:
             transcript = await self._speech_to_text(audio_data)
-        
-        # Determine if we can handle on-device or need cloud
-        if self._is_simple_command(transcript):
-            result = await self._process_on_device(transcript, context_state)
+            provider_name = self.provider.name
+            warnings: list[str] = []
+        except ProviderError as exc:
+            logger.warning("STT failed, using raw text fallback: %s", exc)
+            transcript = audio_data if isinstance(audio_data, str) else ""
+            provider_name = "fallback"
+            warnings = [str(exc)]
+            if not transcript:
+                return VoiceResult(
+                    transcript="",
+                    intent="unknown",
+                    confidence=0.0,
+                    warnings=warnings,
+                    provider=provider_name,
+                )
+        vertical = self._vertical_from_context(context_state)
+        if self._is_simple_command(transcript.text):
+            result = await self._process_on_device(transcript.text, context_state)
         else:
-            result = await self._process_cloud(transcript, context_state)
-        
-        logger.debug(f"Voice processed: {transcript} -> {result.intent}")
+            result = await self._process_cloud(transcript.text, context_state, vertical=vertical)
+        result.provider = provider_name
+        result.confidence = merge_confidence([transcript.confidence, result.confidence])
+        if metadata.get("question"):
+            result.actions.append({"type": "query", "payload": {"question": metadata["question"]}})
         return result
-    
-    async def _speech_to_text(self, audio_data: bytes) -> str:
-        """Convert speech audio to text"""
-        # In production, this would call:
-        # - On-device: Mozilla DeepSpeech, TensorFlow Lite models
-        # - Cloud: Whisper, Google Speech-to-Text, Azure Speech
-        return "transcribed text placeholder"
-    
+
+    def observation(self, result: VoiceResult, session_id: str = "") -> Observation:
+        return Observation(
+            modality="voice",
+            content=result.transcript,
+            session_id=session_id,
+            entities=[
+                Entity(e["type"], e["value"], e.get("confidence", 0.8), "voice")
+                for e in result.entities
+            ],
+            confidence=result.confidence,
+            provenance=f"voice:{result.provider}",
+        )
+
+    async def _speech_to_text(self, audio_data: Any):
+        return await self.provider.transcribe(audio_data)
+
+    def _vertical_from_context(self, context_state: Any) -> str | None:
+        if context_state is None:
+            return None
+        env = getattr(context_state, "environment_context", {}) or {}
+        return env.get("vertical")
+
     def _is_simple_command(self, transcript: str) -> bool:
-        """Check if command can be processed entirely on-device"""
-        simple_patterns = [
-            'stop', 'start', 'pause', 'resume',
-            'yes', 'no', 'cancel', 'confirm'
-        ]
+        simple_patterns = ["stop", "start", "pause", "resume", "yes", "no", "cancel", "confirm"]
         transcript_lower = transcript.lower()
         return any(pattern in transcript_lower for pattern in simple_patterns)
-    
+
     async def _process_on_device(self, transcript: str, context_state: Any) -> VoiceResult:
-        """Process simple commands entirely on-device for low latency"""
         transcript_lower = transcript.lower()
-        
-        # Map to simple intents
         intent_map = {
-            'stop': 'action_stop',
-            'pause': 'action_pause',
-            'resume': 'action_resume',
-            'yes': 'confirm',
-            'no': 'cancel'
+            "stop": "action_stop",
+            "pause": "action_pause",
+            "resume": "action_resume",
+            "yes": "confirm",
+            "no": "cancel",
         }
-        
         intent = None
         for pattern, mapped_intent in intent_map.items():
             if pattern in transcript_lower:
                 intent = mapped_intent
                 break
-        
+        detail = intent_engine.parse(transcript)
         return VoiceResult(
             transcript=transcript,
-            intent=intent,
-            confidence=0.95
+            intent=intent or detail.name,
+            entities=[{"type": e.type, "value": e.value} for e in detail.entities],
+            confidence=0.95,
+            intent_detail=detail,
         )
-    
-    async def _process_cloud(self, transcript: str, context_state: Any) -> VoiceResult:
-        """Send to cloud for complex NLU and intent recognition"""
-        # In production, this would:
-        # 1. Send audio/transcript + context to cloud LLM
-        # 2. Get back structured intent, entities, and suggested actions
-        # 3. Cache common patterns for future on-device processing
-        
-        # Simulate cloud response
+
+    async def _process_cloud(
+        self, transcript: str, context_state: Any, vertical: str | None = None
+    ) -> VoiceResult:
+        detail = intent_engine.parse(transcript, vertical=vertical)
+        actions = []
+        if detail.name not in ("unknown", "general_query", "query"):
+            args = {e.type: e.value for e in detail.entities}
+            args["question"] = transcript
+            actions.append({"type": detail.name, "payload": args})
+        else:
+            actions.append({"type": "query", "payload": {"question": transcript}})
         return VoiceResult(
             transcript=transcript,
-            intent='complex_query',
-            entities=[{'type': 'query', 'value': transcript}],
-            confidence=0.85,
-            actions=[{
-                'type': 'query',
-                'payload': {'question': transcript}
-            }]
+            intent=detail.name,
+            entities=[
+                {"type": e.type, "value": e.value, "confidence": e.confidence}
+                for e in detail.entities
+            ],
+            confidence=detail.confidence,
+            actions=actions,
+            intent_detail=detail,
         )
-    
+
     def set_wake_word(self, wake_word: str):
-        """Configure custom wake word"""
         self.wake_word = wake_word
-        logger.info(f"Wake word updated to: {wake_word}")
-    
+        logger.info("Wake word updated to: %s", wake_word)
+
     async def detect_wake_word(self, audio_stream: bytes) -> bool:
-        """Detect if wake word was spoken in audio stream"""
-        # On-device wake word detection
-        # Returns True if wake word detected
-        return self.wake_word.lower() in audio_stream.decode('utf-8', errors='ignore').lower()
+        return self.wake_word.lower() in audio_stream.decode("utf-8", errors="ignore").lower()
