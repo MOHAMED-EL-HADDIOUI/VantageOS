@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="VantageOS logo">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0B1020"/>
+      <stop offset="0.55" stop-color="#1B2A6B"/>
+      <stop offset="1" stop-color="#6D28D9"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#22D3EE"/>
+      <stop offset="0.5" stop-color="#A78BFA"/>
+      <stop offset="1" stop-color="#F472B6"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#22D3EE" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#22D3EE" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <rect x="8" y="8" width="496" height="496" rx="112" fill="url(#bg)"/>
+  <rect x="8" y="8" width="496" height="496" rx="112" fill="none" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="2"/>
+  <circle cx="256" cy="252" r="150" fill="url(#glow)"/>
+
+  <!-- signal arcs: voice broadcast -->
+  <g fill="none" stroke="url(#accent)" stroke-linecap="round" opacity="0.9">
+    <path d="M 356 108 A 44 44 0 0 1 400 152" stroke-width="14"/>
+    <path d="M 372 76 A 88 88 0 0 1 432 136" stroke-width="14" opacity="0.6"/>
+    <path d="M 388 44 A 132 132 0 0 1 464 120" stroke-width="14" opacity="0.32"/>
+  </g>
+  <circle cx="348" cy="116" r="10" fill="#22D3EE"/>
+
+  <!-- the V: vantage mark -->
+  <path d="M 118 148 L 256 372 L 394 148" fill="none" stroke="url(#accent)" stroke-width="46" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 168 148 L 256 300 L 344 148" fill="none" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- lens dot at the apex: vision -->
+  <circle cx="256" cy="372" r="17" fill="#0B1020" stroke="url(#accent)" stroke-width="8"/>
+  <circle cx="256" cy="372" r="5" fill="#22D3EE"/>
+
+  <!-- waveform: gesture / rhythm -->
+  <g fill="url(#accent)" opacity="0.95">
+    <rect x="150" y="392" width="12" height="26" rx="6"/>
+    <rect x="170" y="384" width="12" height="42" rx="6" opacity="0.85"/>
+    <rect x="190" y="392" width="12" height="26" rx="6" opacity="0.7"/>
+    <rect x="310" y="392" width="12" height="26" rx="6" opacity="0.7"/>
+    <rect x="330" y="384" width="12" height="42" rx="6" opacity="0.85"/>
+    <rect x="350" y="392" width="12" height="26" rx="6"/>
+  </g>
+
+  <text x="256" y="472" text-anchor="middle" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="34" font-weight="700" letter-spacing="10" fill="#FFFFFF">VANTAGE<tspan font-weight="300" fill="#A5B4FC">OS</tspan></text>
+</svg>
