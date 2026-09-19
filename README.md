@@ -6,158 +6,224 @@
 
 <p align="center">
   <strong>The voice-first multimodal operating layer for professionals.</strong><br />
-  Speak. Show. Gesture. VantageOS understands context from your environment<br />
-  and acts across tools — in the field, the clinic, the studio, and the sales call.
+  Speak. Show. Gesture. VantageOS fuses environment context into explicit plans<br />
+  and executes them through safe, approved, observable tool calls.
 </p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/python-3.10%2B-blue?style=flat-square&logo=python&logoColor=white" alt="Python 3.10+" />
-  <img src="https://img.shields.io/badge/asyncio-native-green?style=flat-square" alt="asyncio native" />
-  <img src="https://img.shields.io/badge/dependencies-zero-lightgrey?style=flat-square" alt="zero dependencies" />
-  <img src="https://img.shields.io/badge/version-0.1.0-purple?style=flat-square" alt="version 0.1.0" />
+  <img src="https://img.shields.io/badge/version-1.0.0-purple?style=flat-square" alt="version 1.0.0" />
+  <img src="https://img.shields.io/badge/tests-67_passing-green?style=flat-square" alt="67 tests passing" />
   <img src="https://img.shields.io/badge/license-MIT-yellow?style=flat-square" alt="MIT license" />
 </p>
 
+> **Status labels used below:** Implemented · Optional provider · Demo/mock · Future
+
 ---
 
-## Why VantageOS?
+## 1. Concept
 
-Today's professionals juggle apps, tabs, manuals, and devices while doing real work with their hands. VantageOS flips that: **conversation and vision become the interface**, and the OS routes intent to the right tool.
-
-| Capability | What it feels like |
-|---|---|
-| **Multimodal input** | Talk naturally, point the camera at anything, confirm with a gesture — all in one session |
-| **Hybrid architecture** | Instant on-device handling for simple commands, cloud reasoning for complex queries |
-| **Continuous context memory** | It remembers what you showed it, what you asked, and what task you're on |
-| **Action execution** | Intent turns into real tool calls: diagnostics, lookups, orders, notifications |
-
-## See it in action
-
-**Show-and-tell** — point the camera at equipment and just ask:
-
-> "What's wrong with this?" · "Show me the service history" · "Order this part"
-
-**Continuous conversation** — context carries across turns and modalities: reference objects you showed earlier, interrupt mid-task, pick up where you left off.
-
-**Low-latency by design** — wake word and basic commands (`stop`, `confirm`, `cancel`…) resolve on-device in milliseconds; only complex reasoning goes to the cloud.
-
-**Privacy-first** — sensitive input stays on-device; cloud sync is selective and user-controlled (HIPAA-aware by design).
-
-## Architecture
+Professionals work with their hands — on equipment, patients, designs, deals — while software demands tabs and forms. VantageOS flips that: **conversation and vision become the interface**, and a runtime pipeline turns multimodal input into explicit, approved actions:
 
 ```
-┌─────────────────────────────────────────────────────────┐
-│              Application Layer (Vertical-Specific)       │
-├─────────────────────────────────────────────────────────┤
-│              Action Orchestrator & Tool Router          │
-├─────────────────────────────────────────────────────────┤
-│              Context Engine & Memory Manager             │
-├─────────────────────────────────────────────────────────┤
-│     Voice    │    Vision    │   Gesture   │  Sensors    │
-│   Processor  │   Processor  │  Processor  │  Processor  │
-├─────────────────────────────────────────────────────────┤
-│         On-Device ML Runtime (TensorFlow Lite, ONNX)    │
-├─────────────────────────────────────────────────────────┤
-│              Hardware Abstraction Layer                  │
-└─────────────────────────────────────────────────────────┘
-           ↕ Hybrid Sync ↕
-┌─────────────────────────────────────────────────────────┐
-│         Cloud Services (LLM, Memory, Analytics)         │
-└─────────────────────────────────────────────────────────┘
+Voice / Vision / Gesture / Sensor
+        │  (providers: mock · local · HTTP/LLM-compatible)
+        ▼
+Session + Fusion → Intent → Plan → Policy → Tools → Approval → Action → Memory
+        │                                                    │
+        └────────────── events + metrics + traces ───────────┘
 ```
 
-| Layer | Module | Role |
+## 2. Architecture
+
+```
+┌──────────────────────────────────────────────────────────┐
+│  Interfaces:  Python SDK · CLI · REST + WebSocket · Web UI│
+├──────────────────────────────────────────────────────────┤
+│  Runtime (MultimodalOS): sessions · fusion · intelligence │
+│  planner · policies · approvals · idempotency · memory    │
+├──────────────────────────────────────────────────────────┤
+│  Providers:  speech │ vision │ gesture │ LLM              │
+│  (mock default · local validation · HTTP/OpenAI-compatible)│
+├──────────────────────────────────────────────────────────┤
+│  Tools (38, schema-validated) → Mock business systems    │
+│  work orders · inventory · EHR · CRM · assets             │
+├──────────────────────────────────────────────────────────┤
+│  Stores: in-memory (default) · SQLite · keyword retrieval │
+└──────────────────────────────────────────────────────────┘
+```
+
+Layer ownership (`src/`): `core/` contracts·errors·config·events·orchestrator ·
+`multimodal/` fusion · `intelligence/` intent·reasoning·planner·router·LLM ·
+`providers/` speech·vision·gesture · `processors/` voice·vision·gesture·sensor ·
+`context/` manager·memory·stores·retrieval · `actions/` executor·policies·approval ·
+`tools/` catalog · `integrations/` mocks · `verticals/` configs · `api/` ·
+`cli/` · `eval/` · `observability/`. See `docs/architecture.md` for Mermaid flows.
+
+## 3. Capabilities
+
+| Capability | Status | Notes |
 |---|---|---|
-| Orchestration | `src/core/orchestrator.py` | Dispatches `MultimodalInput` to the registered processor by modality, runs resulting actions |
-| Input | `src/processors/` | `VoiceProcessor`, `VisionProcessor`, `GestureProcessor` — one shared `async process(input, context)` interface |
-| Context | `src/context/` | `ContextManager` (sessions, TTL 1h) + `MemoryStore` (short/long-term memory) |
-| Action | `src/actions/` | `ActionExecutor` (4 default actions) + `ToolRouter` (vertical toolchains, rate limits, auth) |
-| Verticals | `src/verticals/` | Declarative configs, actions, tools, and workflows per profession |
+| Voice / vision / gesture / sensor input | Implemented | One `async process(input, context)` interface per processor |
+| Multimodal fusion (dedup, conflicts, active object) | Implemented | `MultimodalFusionEngine`, bounded 50-observation window |
+| Local intent + entity extraction (60+ rules, 4 verticals) | Implemented | Offline, deterministic; LLM refinement optional |
+| Explicit multi-step planner | Implemented | Plans are inspectable data; ID-less diagnosis asks for clarification |
+| Risk policies + human approval + lifecycle states | Implemented | `READ < LOW_RISK_WRITE < HIGH_RISK_WRITE / EXTERNAL_SIDE_EFFECT` |
+| Idempotent side effects + retries (reads) + timeouts | Implemented | Duplicate approvals replay, never duplicate orders |
+| Memory: episodic/semantic/task + SQLite persistence + TTL | Implemented | Session-isolated, provenance on every record |
+| 38 schema-validated tools + permissions + rate limits | Implemented | Backed by deterministic mock business systems |
+| REST + WebSocket API + demo web console | Implemented | Same domain runtime as the SDK — no duplicated logic |
+| LLM / STT / vision HTTP providers | Optional provider | OpenAI-compatible endpoints via env; mock by default |
+| Real ML models on-device | Future | Provider seams are ready; mocks are clearly labeled |
 
-## Built for four verticals
+## 4. Installation
 
-| Vertical | Superpower | Example flow |
-|---|---|---|
-| **Field Technicians** | Equipment diagnostics, repair guidance, parts ID | Scan unit → history → voice-guided repair → photo-verified work order |
-| **Clinicians** | Patient data, documentation, imaging | Hands-free charting and image analysis at the point of care |
-| **Creatives** | Design iteration, asset management | Talk through revisions, manage assets by voice and gesture |
-| **Sales** | Demos, CRM updates, insights | Update the CRM mid-call, pull customer context on demand |
+```powershell
+pip install -e ".[dev]"     # runtime (no hard deps) + pytest/ruff/mypy/httpx
+pip install -e ".[api]"     # + fastapi/uvicorn for serve
+```
 
-Each vertical ships a `*Config` dataclass plus `get_*_actions()`, `get_*_tools()`, and a reference workflow (see `src/verticals/`).
+Requires Python 3.10+. Verify: `python -m pytest -q`, `ruff check .`, `ruff format --check .`, `mypy src`.
 
-## Quickstart — 30 seconds
-
-Zero dependencies. Standard library only. Everything is `async`.
+## 5. Quickstart
 
 ```python
 import asyncio
-from multimodal_os import MultimodalOS
+from vantageos import MultimodalOS  # or: from multimodal_os import MultimodalOS
+
 
 async def main():
-    os = MultimodalOS()          # optional nested config dict
-    await os.initialize()        # required first — wires memory, context, orchestrator, actions, processors
-
+    os = MultimodalOS()
+    await os.initialize()
     session = await os.start_session(user_id="tech_001", vertical="field_technician")
 
-    # Voice: raw text is treated as already-transcribed, bytes go through STT
-    voice = await os.process_voice("Show me the repair guide for this unit",
-                                   session_id=session.session_id)
-
-    # Vision: show-and-tell — point the camera, get objects + suggested actions
-    vision = await os.process_vision(camera_frame, session_id=session.session_id)
-
-    # Gesture: point / swipe / pinch / thumbs_up map to intents from context
-    gesture = await os.process_gesture(hand_tracking_data, session_id=session.session_id)
-
-    # Explicit action dispatch (one of show_information, navigate_to, query_data, send_notification)
-    result = await os.execute_action("query_data",
-                                     {"source": "service_db", "query": "maintenance history"},
-                                     session_id=session.session_id)
-
+    result = await os.process_voice(
+        "Show me the service history for PUMP-XJ400-8821",
+        session_id=session.session_id,
+    )
+    print(result.intent, result.pipeline["status"])  # get_service_history completed
     await os.shutdown()
+
 
 asyncio.run(main())
 ```
 
-> Pass `session_id` to every `process_*` call — without it the orchestrator falls back to an anonymous session and loses your user/vertical/task context.
+High-risk actions gate on approval instead of executing silently:
 
-Verify your checkout with:
+```python
+from src.core.errors import ApprovalRequiredError
 
-```powershell
-python -m py_compile multimodal_os.py src/core/orchestrator.py src/context/context_manager.py src/context/memory_store.py src/actions/action_executor.py src/actions/tool_router.py src/processors/voice_processor.py src/processors/vision_processor.py src/processors/gesture_processor.py
-python -c "import asyncio; from multimodal_os import MultimodalOS; asyncio.run((lambda os=MultimodalOS(): os.initialize())())"
+try:
+    await os.execute_action("order_part", {"part_id": "VALVE-442"}, session_id=sid)
+except ApprovalRequiredError as exc:
+    await os.approve_action(exc.approval_id, sid)  # or reject_action(...)
 ```
 
-## Project structure
+## 6. Offline demo
+
+```powershell
+python -m vantageos demo field-technician
+python -m vantageos demo clinician
+python -m vantageos demo creative
+python -m vantageos demo sales
+```
+
+The field-technician story runs the full chain — vision → diagnosis → history → part → inventory → **approval** → order → work order — with zero credentials. Add `--manual` to approve interactively.
+
+## 7. API
+
+```powershell
+python -m vantageos serve  # http://127.0.0.1:8000 (+ / for the web console)
+```
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/health`, `/ready` | Liveness vs dependency readiness |
+| POST / GET / DELETE | `/sessions`, `/sessions/{id}` | Session lifecycle |
+| POST | `/inputs/voice‖vision‖gesture‖sensor` | Multimodal input |
+| POST | `/actions/execute` | Direct action (202 + `approval_id` when gated) |
+| POST | `/approvals/{id}/approve‖reject` | Human decisions |
+| GET | `/sessions/{id}/context‖events‖memory` | Inspection |
+| GET | `/tools`, `/verticals`, `/metrics` | Discovery + observability |
+| WS | `/ws/sessions/{id}` | Live event stream; send `{"action":"approve", …}` |
+
+## 8. Configuration
+
+Copy `.env.example` to `.env`. SDK dict keys win over env, env wins over defaults:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `VANTAGE_STORAGE` | `memory` | `memory` or `sqlite` |
+| `VANTAGE_DB_PATH` | `./data/vantageos.db` | SQLite file |
+| `VANTAGE_LLM_PROVIDER` | `mock` | `mock` or `openai_compatible` (+ `VANTAGE_LLM_BASE_URL`, `VANTAGE_API_KEY`) |
+| `VANTAGE_SPEECH_PROVIDER` | `mock` | `mock`, `local`, `openai_compatible` |
+| `VANTAGE_VISION_PROVIDER` | `mock` | `mock`, `local`, `http` (+ `VANTAGE_VISION_HTTP_URL`) |
+| `VANTAGE_GESTURE_PROVIDER` | `mock` | `mock` or `local` |
+| `VANTAGE_SESSION_TTL` / `VANTAGE_MEMORY_TTL` | `3600` / `86400` | Seconds |
+| `VANTAGE_API_HOST` / `VANTAGE_API_PORT` | `127.0.0.1` / `8000` | Serve binding |
+
+Invalid values fail fast at startup (`ConfigurationError`). No credentials are ever logged (key-name redaction).
+
+## 9. Providers
+
+Every external capability has a **mock** (offline, deterministic, `provenance="mock"`) and a real seam: rule-based local validation for structured device frames, plus HTTP for OpenAI-dialect chat completions, speech transcription, and vision detection. Missing optional config falls back to mock with a warning — startup never fails for lack of keys.
+
+## 10. Verticals
+
+| Vertical | Tools (excerpt) | Demo |
+|---|---|---|
+| Field technician | identify/diagnose equipment, history, guides, parts, inventory, work orders, orders | Full approval story |
+| Clinician | patient/visit/document reads, note drafts (review-flagged), imaging metadata | Chart → visits → draft |
+| Creative | asset search/inspect/create, project context, briefs, variations | Find → brief |
+| Sales | account/opportunity/product lookup, summaries, CRM notes, follow-ups | Lookup → summary → note |
+
+Clinician tools are documentation-workflow only — the system never performs diagnosis.
+
+## 11. Security
+
+Env-only secrets · secret redaction in logs · per-session isolation (memories filtered by session/user) · tool permissions per vertical · schema validation before every call · payload-driven (no code execution from input) · bounded histories/TTLs · configurable timeouts · approval gates on all side effects.
+
+## 12. Testing
+
+```powershell
+python -m pytest -q   # 67 tests: unit + integration + API + WS + failures + regression
+```
+
+Covers lifecycle, sessions/TTL/isolation, memory backends, fusion/conflicts, intent/entities, planner, providers, policies, approvals/expiry, idempotency, timeouts, permissions, rate limits, the 4 verticals, every API route, a full WebSocket flow, and 10+ failure modes (bad sessions, malformed payloads, unauthorized tools, provider timeouts, duplicate approvals, conflicting modalities).
+
+## 13. Evaluation
+
+```powershell
+python -m vantageos eval    # 8 scenarios, real measured accuracy/latency
+python -m vantageos bench --n 20
+```
+
+Latest: **8/8 scenarios, intent 1.00 / entity 1.00 / tool 1.00, 0 policy violations, ~0.5 ms end-to-end** (local, in-process).
+
+## 14. Docker
+
+```powershell
+docker compose up   # API on :8000, SQLite persisted in volume
+```
+
+`Dockerfile` (3.12-slim, healthcheck on `/health`) and `docker-compose.yml` included. Usable without Docker.
+
+## 15. Project structure
 
 ```
 VantageOS/
-├── assets/logo.svg          # brand mark
-├── multimodal_os.py         # MultimodalOS — the only wiring layer (start here)
-└── src/
-    ├── core/                # MultimodalOrchestrator, MultimodalInput, ContextState
-    ├── processors/          # voice / vision / gesture
-    ├── context/             # ContextManager (sessions) + MemoryStore
-    ├── actions/             # ActionExecutor + ToolRouter
-    └── verticals/           # field_technician / clinician / creative / sales
+├── multimodal_os.py / vantageos.py  # SDK entry + package alias (python -m vantageos)
+├── pyproject.toml / Dockerfile / docker-compose.yml / .env.example
+├── assets/logo.svg
+├── src/core|multimodal|intelligence|providers|processors|context|
+│   actions|tools|integrations|verticals|observability|api|cli|eval/
+├── tests/  (67)   scripts/bench.py   docs/architecture.md
 ```
 
-## Prototype status — honest notes
+## 16. Roadmap
 
-This is a **v0.1.0 architectural prototype**: ML inference is canned placeholders (fixed STT transcript, one `equipment` detection @ 0.92, always-`point` gesture), tool handlers return stub dicts, and memory is in-process (persistence backends are no-ops). The value here is the **wiring**: session lifecycle, modality dispatch, context propagation, and the action/tool registries are real and extensible.
-
-## Roadmap
-
-- Real on-device models (wake word, lightweight detection) behind the processor interfaces
-- Persistent memory backends (SQLite / Redis) in `MemoryStore`
-- Sensor processor + streaming responses
-- Vertical integrations (work-order systems, EHR, CRM) via `ToolRouter`
-- Evaluation harness and conformance tests per vertical
-
-## Contributing
-
-Prototype stage — issues and PRs welcome. Keep the stdlib-only constraint, keep imports function-local in `multimodal_os.py` (avoids circulars), and run the verify commands above before pushing.
+Real on-device models behind provider seams · vector retrieval (FAISS/Qdrant) behind `MemoryRetriever` · OpenTelemetry exporter behind `Tracer` · streaming LLM responses over WS · multi-user authN/Z for the API · production hardening checklist in `docs/`.
 
 ## License
 
-MIT — see `LICENSE` (to be added) or use freely with attribution.
+MIT — see `LICENSE`.

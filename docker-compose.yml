@@ -1,0 +1,16 @@
+services:
+  api:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      VANTAGE_ENV: prod
+      VANTAGE_STORAGE: sqlite
+      VANTAGE_DB_PATH: /data/vantageos.db
+      VANTAGE_LOG_LEVEL: INFO
+    volumes:
+      - vantage-data:/data
+    restart: unless-stopped
+
+volumes:
+  vantage-data:

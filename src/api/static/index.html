@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>VantageOS — Developer Console</title>
+<style>
+  :root { --bg:#0b1020; --panel:#141b33; --accent:#22d3ee; --accent2:#a78bfa; --text:#e5e9f5; --muted:#8b93b0; --warn:#fbbf24; --ok:#34d399; --bad:#f87171; }
+  * { box-sizing:border-box; font-family:"Segoe UI",Inter,Arial,sans-serif; }
+  body { margin:0; background:var(--bg); color:var(--text); }
+  header { padding:20px 28px; background:linear-gradient(90deg,#1b2a6b,#6d28d9); }
+  header h1 { margin:0; font-size:22px; letter-spacing:6px; }
+  header p { margin:4px 0 0; color:#d6ccff; font-size:13px; }
+  main { display:grid; grid-template-columns:1fr 1fr; gap:16px; padding:16px 28px 40px; max-width:1200px; margin:0 auto; }
+  .card { background:var(--panel); border:1px solid #263056; border-radius:12px; padding:16px; }
+  .card h2 { margin:0 0 12px; font-size:14px; text-transform:uppercase; letter-spacing:2px; color:var(--accent); }
+  label { display:block; font-size:12px; color:var(--muted); margin:8px 0 4px; }
+  input,select,textarea { width:100%; background:#0e1430; color:var(--text); border:1px solid #2b3560; border-radius:8px; padding:8px; font-size:13px; }
+  button { background:linear-gradient(90deg,var(--accent),var(--accent2)); border:0; border-radius:8px; color:#08111f; font-weight:700; padding:8px 14px; margin:8px 6px 0 0; cursor:pointer; }
+  button.ghost { background:transparent; border:1px solid var(--accent); color:var(--accent); }
+  button.danger { background:transparent; border:1px solid var(--bad); color:var(--bad); }
+  pre { background:#0e1430; border-radius:8px; padding:10px; font-size:12px; max-height:260px; overflow:auto; white-space:pre-wrap; }
+  #events { max-height:320px; }
+  .evt { border-left:3px solid var(--accent); padding:4px 8px; margin:6px 0; background:#0e1430; border-radius:0 8px 8px 0; font-size:12px; }
+  .evt.approval { border-color:var(--warn); }
+  .evt.error { border-color:var(--bad); }
+  #approvalBar { display:none; border:1px solid var(--warn); border-radius:8px; padding:10px; margin-top:10px; }
+  .row { display:flex; gap:8px; } .row > div { flex:1; }
+  @media (max-width:900px){ main{grid-template-columns:1fr;} }
+</style>
+</head>
+<body>
+<header><h1>VANTAGEOS</h1><p>Developer / demo console — live multimodal session</p></header>
+<main>
+  <div class="card">
+    <h2>Session</h2>
+    <div class="row">
+      <div><label>User ID</label><input id="userId" value="tech_001" /></div>
+      <div><label>Vertical</label><select id="vertical">
+        <option>field_technician</option><option>clinician</option><option>creative</option><option>sales</option>
+      </select></div>
+    </div>
+    <button onclick="startSession()">Start session</button>
+    <button class="ghost" onclick="loadContext()">Refresh context</button>
+    <label>Session ID</label><input id="sessionId" readonly />
+    <div id="approvalBar"><strong>Approval required</strong><pre id="approvalText"></pre>
+      <button onclick="decide(true)">Approve</button><button class="danger" onclick="decide(false)">Reject</button>
+    </div>
+  </div>
+  <div class="card">
+    <h2>Multimodal input</h2>
+    <label>Voice / text</label><input id="voice" value="What's wrong with this?" />
+    <button onclick="sendInput('voice', document.getElementById('voice').value)">Send voice</button>
+    <label>Vision (structured frame JSON)</label>
+    <textarea id="vision" rows="3">{"detections": [{"label": "industrial_pump", "confidence": 0.94, "attributes": {"equipment_id": "PUMP-XJ400-8821"}}]}</textarea>
+    <button onclick="sendInput('vision', JSON.parse(document.getElementById('vision').value))">Send vision</button>
+    <div class="row">
+      <div><label>Gesture JSON</label><input id="gesture" value='{"gesture":"point","confidence":0.9,"target":"valve"}' /></div>
+      <div><label>Sensor JSON</label><input id="sensor" value='{"sensor_type":"battery","value":8,"unit":"%"}' /></div>
+    </div>
+    <button onclick="sendInput('gesture', JSON.parse(document.getElementById('gesture').value))">Send gesture</button>
+    <button onclick="sendInput('sensor', JSON.parse(document.getElementById('sensor').value))">Send sensor</button>
+  </div>
+  <div class="card"><h2>Result</h2><pre id="result">No input yet.</pre></div>
+  <div class="card"><h2>Context</h2><pre id="context">No session yet.</pre></div>
+  <div class="card" style="grid-column:1/-1"><h2>Live events (WebSocket)</h2><div id="events"></div></div>
+</main>
+<script>
+let ws = null, pendingApproval = null;
+async function api(path, opts) {
+  const r = await fetch(path, Object.assign({headers:{"Content-Type":"application/json"}}, opts||{}));
+  return {status:r.status, body:await r.json()};
+}
+async function startSession() {
+  const {body} = await api("/sessions", {method:"POST", body:JSON.stringify({
+    user_id:document.getElementById("userId").value, vertical:document.getElementById("vertical").value})});
+  document.getElementById("sessionId").value = body.session_id;
+  connectWs(body.session_id); loadContext();
+}
+async function sendInput(modality, content) {
+  const sid = document.getElementById("sessionId").value;
+  if(!sid){ alert("Start a session first"); return; }
+  const {body} = await api("/inputs/"+modality, {method:"POST", body:JSON.stringify({session_id:sid, content})});
+  document.getElementById("result").textContent = JSON.stringify(body, null, 2);
+  const ap = body.pipeline && body.pipeline.approval_id;
+  if(body.pipeline && body.pipeline.status === "awaiting_approval") showApproval(body.pipeline);
+  loadContext();
+}
+function showApproval(p){ pendingApproval=p.approval_id;
+  document.getElementById("approvalText").textContent=p.summary||JSON.stringify(p,null,2);
+  document.getElementById("approvalBar").style.display="block"; }
+async function decide(approve){
+  const sid=document.getElementById("sessionId").value;
+  const {body}=await api(`/approvals/${pendingApproval}/${approve?"approve":"reject"}`,
+    {method:"POST", body:JSON.stringify({session_id:sid})});
+  document.getElementById("result").textContent=JSON.stringify(body,null,2);
+  document.getElementById("approvalBar").style.display="none"; pendingApproval=null; loadContext();
+}
+async function loadContext(){
+  const sid=document.getElementById("sessionId").value; if(!sid) return;
+  const {body}=await api(`/sessions/${sid}/context`);
+  document.getElementById("context").textContent=JSON.stringify(body,null,2);
+}
+function connectWs(sid){
+  if(ws) ws.close();
+  ws=new WebSocket((location.protocol==="https:"?"wss://":"ws://")+location.host+`/ws/sessions/${sid}`);
+  ws.onmessage=e=>{
+    const msg=JSON.parse(e.data); const div=document.createElement("div");
+    div.className="evt"+(msg.type&&msg.type.startsWith("approval")?" approval":msg.type==="error"?" error":"");
+    div.textContent=`${msg.type} — ${JSON.stringify(msg.payload||msg)}`;
+    const log=document.getElementById("events"); log.prepend(div);
+    if(msg.type==="approval.requested") showApproval({approval_id:msg.payload.approval_id, summary:msg.payload.summary});
+    if(msg.type==="approval_result") document.getElementById("result").textContent=JSON.stringify(msg.result,null,2);
+  };
+}
+</script>
+</body>
+</html>
